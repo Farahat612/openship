@@ -20,7 +20,7 @@
 
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const sha256 = (buf: Buffer) => crypto.createHash("sha256").update(buf).digest("hex");
 
@@ -49,6 +49,7 @@ const h = vi.hoisted(() => ({
    *  instant we're past the point where a failure is free. Prepare, which only
    *  ever probes, must never reach this. */
   targetTouched: false,
+  restored: null as Buffer | null,
   /** Keys the destination was asked to stream in full. */
   reads: [] as string[],
   row: null as Record<string, unknown> | null,
@@ -94,6 +95,10 @@ vi.mock("@repo/db", () => ({
         return h.row;
       },
       findById: async () => h.row,
+      claimApply: async () => {
+        h.row!.status = "applying";
+        return "claimed";
+      },
       transition: async (_id: string, status: string, patch?: Record<string, unknown>) => {
         h.transitions.push({ status, patch });
         Object.assign(h.row!, { status }, patch ?? {});
@@ -133,20 +138,29 @@ vi.mock("@repo/db", () => ({
 // subject. Only the storage backend is faked.
 vi.mock("@repo/adapters", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@repo/adapters")>();
+  // Real encryption over the fake storage. Plain keys pass straight through.
+  actual.registerDestination("memory" as never, () => ({
+    put: async (key: string, body: AsyncIterable<Buffer>) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of body) chunks.push(chunk);
+      h.objects.set(key, Buffer.concat(chunks));
+      return { bytesWritten: h.objects.get(key)!.byteLength };
+    },
+    head: async (key: string) => {
+      const body = h.objects.get(key);
+      return body ? { sizeBytes: body.byteLength, uploadedAt: new Date(0) } : null;
+    },
+    get: async (key: string) => {
+      const body = h.objects.get(key);
+      if (!body) throw new Error(`no such key ${key}`);
+      h.reads.push(key);
+      return Readable.from([body]);
+    },
+  }) as never);
   return {
     ...actual,
-    resolveDestination: () => ({
-      head: async (key: string) => {
-        const body = h.objects.get(key);
-        return body ? { sizeBytes: body.byteLength, uploadedAt: new Date(0) } : null;
-      },
-      get: async (key: string) => {
-        const body = h.objects.get(key);
-        if (!body) throw new Error(`no such key ${key}`);
-        h.reads.push(key);
-        return Readable.from([body]);
-      },
-    }),
+    resolveDestination: (row: object, organizationId?: string) =>
+      actual.resolveDestination({ ...row, kind: "memory" } as never, organizationId),
     resolveExecutor: () => ({
       runtimeName: "docker",
       // Read-only, and prepare's preflight calls it: one declared volume so the
@@ -161,8 +175,12 @@ vi.mock("@repo/adapters", async (importOriginal) => {
       startService: async () => {
         h.targetTouched = true;
       },
-      receiveStream: async () => {
+      receiveStream: async (_service: unknown, _source: string, body: AsyncIterable<Buffer>) => {
         h.targetTouched = true;
+        const chunks: Buffer[] = [];
+        for await (const chunk of body) chunks.push(chunk);
+        h.restored = Buffer.concat(chunks);
+        return { bytesWritten: h.restored.byteLength };
       },
     }),
   };
@@ -198,6 +216,7 @@ vi.mock("@repo/platform/engine/modules/services/service-container", () => ({
   liveContainerForService: async () => ({ containerId: null, running: null }),
 }));
 
+import { resolveDestination } from "@repo/adapters";
 import { RestoreOrchestrator } from "@repo/platform/engine/modules/backups/restore.orchestrator";
 
 const recorded = (over: Partial<Recorded> = {}): Recorded => ({
@@ -260,6 +279,7 @@ beforeEach(() => {
   h.events.length = 0;
   h.reads.length = 0;
   h.targetTouched = false;
+  h.restored = null;
   h.row = null;
   h.terminal = null;
 });
@@ -311,6 +331,39 @@ describe("prepare re-hashes what it says it re-hashes", () => {
     expect(message).toContain("Nothing has been stopped or overwritten");
     // The point of verifying in prepare.
     expect(h.targetTouched).toBe(false);
+  });
+
+  it.each([
+    ["restores", "org_source"],
+    ["refuses", undefined],
+  ])("%s an encrypted run from another organization recorded as %s", async (_name, recordedId) => {
+    vi.stubEnv("BETTER_AUTH_SECRET", "backup-restore-test-secret-32-chars!");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const artifact = recorded({ key: "org_1/bkr_1/volume-pgdata.tar.zst.openship-enc" });
+    artifact.metadata = {
+      ...artifact.metadata,
+      encryption: "aes-256-gcm",
+      encryptionOrganizationId: recordedId,
+    };
+    h.artifacts = [artifact];
+    const source = resolveDestination({ id: "dst_1" } as never, "org_source");
+    await source.put(artifact.key, Readable.from([VOLUME]), { size: VOLUME.byteLength });
+
+    expect((await prepare()).status).toBe(recordedId ? "prepared" : "failed");
+    expect(h.targetTouched).toBe(false);
+    if (!recordedId) return;
+
+    const done = new Promise<void>((resolve) => {
+      h.terminal = resolve;
+    });
+    await new RestoreOrchestrator().apply(
+      { organizationId: "org_1", userId: "usr_1" } as never,
+      String(h.row!.id),
+      "t".repeat(32),
+    );
+    await done;
+    expect(h.transitions.at(-1)!.status).toBe("succeeded");
+    expect(h.restored).toEqual(VOLUME);
   });
 
   it("hashes every artifact, not just the first", async () => {

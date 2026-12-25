@@ -207,6 +207,12 @@ function recordedArtifacts(run: BackupRun): RecordedArtifact[] {
   return Array.isArray(run.artifacts) ? (run.artifacts as RecordedArtifact[]) : [];
 }
 
+/** Import moves the destination to another organization without re-encrypting its files. */
+function encryptionOrganizationId(run: BackupRun): string | undefined {
+  const id = recordedArtifacts(run)[0]?.metadata?.encryptionOrganizationId;
+  return typeof id === "string" ? id : undefined;
+}
+
 /** Digests are compared as bare lowercase hex — `sha256:` prefixes and casing
  *  differ between what we record and what a destination reports back. */
 function normalizeDigest(value: unknown): string | null {
@@ -599,7 +605,7 @@ export class RestoreOrchestrator {
       this.assertDestinationOrg(destinationRow, restore.organizationId);
 
       const adapterRow = await toAdapterRow(destinationRow);
-      const destination = resolveDestination(adapterRow);
+      const destination = resolveDestination(adapterRow, encryptionOrganizationId(sourceRun));
 
       // Nothing is staged locally — "prepared" is a verified plan, not bytes on
       // the target. Pre-staging would need a Docker named volume
@@ -1048,7 +1054,7 @@ export class RestoreOrchestrator {
       this.assertDestinationOrg(destinationRow, restore.organizationId);
 
       const adapterRow = await toAdapterRow(destinationRow);
-      const destination = resolveDestination(adapterRow);
+      const destination = resolveDestination(adapterRow, encryptionOrganizationId(sourceRun));
 
       const { executor, serviceHandle, runtime } = await this.resolveTarget(
         restore,

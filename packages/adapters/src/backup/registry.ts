@@ -122,7 +122,11 @@ export function registerDestination(
   destinationFactories.set(kind, factory);
 }
 
-export function resolveDestination(row: BackupDestinationRow): BackupDestination {
+/** Restoring an imported run needs the organization ID it was encrypted for. */
+export function resolveDestination(
+  row: BackupDestinationRow,
+  encryptionOrganizationId = row.organizationId,
+): BackupDestination {
   const factory = destinationFactories.get(row.kind);
   if (!factory) {
     throw new Error(
@@ -130,7 +134,7 @@ export function resolveDestination(row: BackupDestinationRow): BackupDestination
         `Registered: ${[...destinationFactories.keys()].join(", ") || "(none)"}`,
     );
   }
-  return withEncryption(factory(row), row.organizationId);
+  return withEncryption(factory(row), encryptionOrganizationId);
 }
 
 export function listRegisteredDestinations(): DestinationKind[] {

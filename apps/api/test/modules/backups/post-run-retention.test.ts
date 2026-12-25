@@ -112,6 +112,22 @@ describe("post-backup retention (#817)", () => {
     expect(storage.objects.size).toBe(6);
   });
 
+  it("stores the organization ID in clear beside an encrypted run and prunes it with the run", async () => {
+    const { policy, run } = await setup(1);
+    await repos.backupPolicy.update(policy.id, { encryptionAtRest: true });
+    const first = await run();
+    const recovery = `${first.objectKeyPrefix}/openship-recovery.json`;
+    expect(JSON.parse(storage.objects.get(recovery)!.toString())).toEqual({
+      organizationId: first.organizationId,
+    });
+    expect(first.artifacts?.[0]).toMatchObject({
+      metadata: { encryptionOrganizationId: first.organizationId },
+    });
+    await run();
+    expect(storage.deleted).toContain(recovery);
+    expect(storage.objects.size).toBe(3);
+  });
+
   it("does not prune older restore points after a failed capture", async () => {
     const { run } = await setup(1);
     const first = await run();

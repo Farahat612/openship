@@ -251,9 +251,13 @@ server, because encrypted backups cannot be restored without it. An instance wit
 different secret, for example after moving OpenShip, refuses them. Importing an encrypted
 backup into a cluster database is not supported.
 
+Decryption also needs the organization ID. OpenShip stores it in clear as
+`openship-recovery.json` in each run's folder, so the stored files and the secret are
+enough. It is also part of the run's metadata, so imported runs still restore.
+
 Each segment is authenticated before any of its plaintext is released. Restore also
 checks the recorded SHA-256. Encrypted runs always verify during preparation,
-even when the policy normally defers verification. Keep the original organization ID and the exact recorded
+even when the policy normally defers verification. Keep the exact recorded
 object keys along with the instance secret. The physical bucket prefix is separate.
 Moving an object under a different logical key or into another organization prevents
 decryption. Previously unencrypted copies remain readable until they expire.
@@ -266,7 +270,8 @@ take a fresh backup on the destination and test it before retiring the source.
 
 For offline recovery of a downloaded object, use a trusted checkout of this version
 with its dependencies installed. Load the original `BETTER_AUTH_SECRET` privately
-into the environment. Use a new output file on a trusted disk.
+into the environment. Take the organization ID from `openship-recovery.json`. Use a new
+output file on a trusted disk.
 
 ```sh
 node --import tsx packages/adapters/scripts/decrypt-backup.ts \

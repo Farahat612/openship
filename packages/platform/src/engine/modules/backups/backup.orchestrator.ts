@@ -74,7 +74,7 @@ import { resolveSourceExecutor } from "./source-platform";
 import { assertBackupCommandAccess, projectBackupVolumes, resolveProjectBackupSource } from "./project-source";
 import type { prepareMailBackup } from "../mail/backup-lifecycle";
 import crypto from "node:crypto";
-import { detectDbImage, incrementalBackupStorage, payloadSpec, safeErrorMessage, ValidationError } from "@repo/core";
+import { backupRecoveryKey, detectDbImage, incrementalBackupStorage, payloadSpec, safeErrorMessage, ValidationError } from "@repo/core";
 import {
   boundedStorableText,
   sanitizeStorableStringsExceptKeys,
@@ -588,6 +588,15 @@ export class BackupOrchestrator {
       await this.transition(runId, "uploading", {
         objectKeyPrefix: keyPrefix,
       });
+      if (policy.encryptionAtRest) {
+        const key = backupRecoveryKey(keyPrefix);
+        const body = Buffer.from(JSON.stringify({ organizationId: destinationRow.organizationId }));
+        uploadedKeys.push(key);
+        await destination.put(key, Readable.from([body]), {
+          contentType: "application/json",
+          size: body.byteLength,
+        });
+      }
 
       // 5. Iterate the producer's artifacts. Each one streams through
       //    the destination + a sha256 hasher in parallel.
@@ -652,7 +661,12 @@ export class BackupOrchestrator {
 
       for await (const artifact of producer.produce(serviceHandle, executor, producerOpts)) {
         if (mailCapture) artifact.metadata = { ...artifact.metadata, mail: mailCapture.metadata };
-        if (policy.encryptionAtRest) artifact.metadata = { ...artifact.metadata, encryption: BACKUP_ENCRYPTION };
+        if (policy.encryptionAtRest)
+          artifact.metadata = {
+            ...artifact.metadata,
+            encryption: BACKUP_ENCRYPTION,
+            encryptionOrganizationId: destinationRow.organizationId,
+          };
         const key = artifactKey(baseKey, artifact.name);
         if (artifactNames.has(key) || key === manifestKey(baseKey)) {
           artifact.stream.destroy();

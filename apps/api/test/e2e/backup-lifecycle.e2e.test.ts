@@ -355,7 +355,7 @@ describeDockerE2E("backup lifecycle through the public controls", () => {
       await exec(
         sftpContainer,
         `cd /home/backup/backups/${point.objectKeyPrefix}; ls manifest.json.openship-enc; ` +
-          "if find . -type f ! -name '*.openship-enc' | grep .; then exit 1; fi; " +
+          "if find . -type f ! -name '*.openship-enc' ! -name openship-recovery.json | grep .; then exit 1; fi; " +
           "if grep -r readable-marker .; then exit 1; fi",
       );
       // A later policy edit cannot make this restore skip authentication.

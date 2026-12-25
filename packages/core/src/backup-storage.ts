@@ -18,6 +18,12 @@ export function isEncryptedBackupObject(key: string): boolean {
   return key.endsWith(ENCRYPTED_BACKUP_FORMAT.suffix);
 }
 
+/** Stored in clear beside an encrypted run. Decrypting needs the organization ID,
+ * which would otherwise be lost with the database. */
+export function backupRecoveryKey(runPrefix: string): string {
+  return `${runPrefix}/openship-recovery.json`;
+}
+
 export function encryptedBackupSize(payloadBytes: number): number {
   const { headerBytes, tagBytes, segmentBytes } = ENCRYPTED_BACKUP_FORMAT;
   const framed = payloadBytes + headerBytes;

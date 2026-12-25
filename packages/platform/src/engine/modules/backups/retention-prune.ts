@@ -30,7 +30,13 @@ import { repos, type BackupPolicy, type BackupRun } from "@repo/db";
 import { resolveDestination } from "@repo/adapters";
 import { toAdapterRow } from "@repo/platform/engine/modules/backup-destinations/hydrate-server";
 import { policyOrganizationId } from "@repo/platform/engine/modules/backups/backup.service";
-import { backupArtifactObjects, safeErrorMessage, type StoredBackupArtifact } from "@repo/core";
+import {
+  backupArtifactObjects,
+  backupRecoveryKey,
+  isEncryptedBackupObject,
+  safeErrorMessage,
+  type StoredBackupArtifact,
+} from "@repo/core";
 import { withBackupPolicyLock, withBackupRunLock } from "./backup-lock";
 
 export async function runRetentionSweep(): Promise<{
@@ -212,6 +218,8 @@ async function pruneCurrentPolicy(policy: BackupPolicy): Promise<PruneOutcome> {
       for (const key of backupArtifactObjects(artifact).keys()) keys.add(key);
     }
     if (run.manifestKey) keys.add(run.manifestKey);
+    if (run.objectKeyPrefix && isEncryptedBackupObject(run.manifestKey ?? ""))
+      keys.add(backupRecoveryKey(run.objectKeyPrefix));
     objects.set(run.id, keys);
     for (const key of keys) {
       const id = identity(run, key);
